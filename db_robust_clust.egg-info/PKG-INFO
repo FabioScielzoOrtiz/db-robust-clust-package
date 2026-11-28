@@ -1,6 +1,6 @@
 Metadata-Version: 2.4
 Name: db-robust-clust
-Version: 0.1.13
+Version: 0.1.15
 Summary: Apply distance based robust clustering for mixed data.
 Home-page: https://github.com/FabioScielzoOrtiz/db_robust_clust
 Author: Fabio Scielzo Ortiz
@@ -13,7 +13,7 @@ Description-Content-Type: text/markdown
 License-File: LICENSE
 Requires-Dist: polars
 Requires-Dist: numpy<=1.26.4
-Requires-Dist: robust-mixed-dist
+Requires-Dist: robust-mixed-dist>=0.1.31
 Requires-Dist: pandas
 Requires-Dist: scikit-learn-extra
 Requires-Dist: tqdm

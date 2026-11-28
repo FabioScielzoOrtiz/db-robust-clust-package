@@ -35,8 +35,10 @@ from robust_mixed_dist.mixed import (
     generalized_gower_dist_matrix,
     generalized_gower_dist,
     related_metric_scaling_dist_matrix_faster,
-    geometric_variability
+    geometric_variability,
+    compute_S_by_block,
 )
+
 
 #####################################################################################################################
 # 1. GLOBAL CONSTANTS
@@ -106,27 +108,39 @@ def extract_sample(
 #####################################################################################################################
 
 def get_covariance_matrix(
-    X: np.ndarray, 
-    metric: str, 
-    p1: Optional[int], 
-    d1: Optional[str], 
-    robust_method: str, 
-    alpha: float, 
-    weights: Optional[list]
-) -> Optional[np.ndarray]:
-    """Computes the standard or robust covariance matrix if the metric requires it."""
-    requires_cov = metric in ['mahalanobis', 'robust_mahalanobis'] or \
-                   (metric in MIXED_METRICS and d1 in ['mahalanobis', 'robust_mahalanobis'])
+    X: np.ndarray,
+    metric: str,
+    p1: Optional[Union[int, List[int]]],
+    p2: Optional[int],
+    p3: Optional[int],
+    d1: Optional[Union[str, List[str]]],
+    robust_method: str,
+    alpha: float,
+    weights: Optional[np.ndarray]
+) -> Optional[Union[np.ndarray, List[Optional[np.ndarray]]]]:
+    """
+    Computes the covariance matrix (or matrices) required by the metric.
+      - Mixed metrics: list with one covariance matrix (or None) per quantitative
+        block, as returned by robust_mixed_dist.mixed.compute_S_by_block.
+      - 'mahalanobis' / 'robust_mahalanobis': a single matrix computed on the full X,
+        consistent with how the distance matrix is computed in _compute_dist_matrix.
+      - Otherwise: None.
+    """
+    if metric in MIXED_METRICS:
+        if p1 is None:
+            return None
+        return compute_S_by_block(
+            X, p1, p2 or 0, p3 or 0, d1,
+            robust_method=robust_method, alpha=alpha, weights=weights
+        )
 
-    if not requires_cov or p1 is None or p1 <= 0:
-        return None
+    if metric == 'robust_mahalanobis':
+        return S_robust(X=X, method=robust_method, alpha=alpha, weights=weights)
 
-    X_quant = X[:, :p1]
-    
-    if 'robust' in metric or 'robust' in str(d1):
-        return S_robust(X=X_quant, method=robust_method, alpha=alpha, weights=weights)
-    
-    return np.cov(X_quant, rowvar=False)
+    if metric == 'mahalanobis':
+        return np.cov(X, rowvar=False)
+
+    return None
 
 #####################################################################################################################
 
@@ -225,13 +239,13 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
         frac_sample_size: float = 0.2,
         random_state: int = 42,
         stratify: bool = False,
-        p1: Optional[int] = None,
+        p1: Optional[Union[int, List[int]]] = None,
         p2: Optional[int] = None,
         p3: Optional[int] = None,
-        d1: Optional[str] = None,
+        d1: Optional[Union[str, List[str]]] = None,
         d2: Optional[str] = None,
         d3: Optional[str] = None,
-        q: int = 1,
+        q: Union[int, List[int]] = 1,
         robust_method: str = 'trimmed',
         alpha: float = 0.05
     ):
@@ -265,12 +279,12 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
                 D = func(X, self.p1, self.p2, self.p3)
             
             elif self.metric in MIXED_METRICS:
-                D, D1, D2, D3 = func(
+                D, dist_list = func(
                     X, self.p1, self.p2, self.p3, self.d1, self.d2, self.d3,
-                    q=self.q, robust_method=self.robust_method, alpha=self.alpha, 
+                    q=self.q, robust_method=self.robust_method, alpha=self.alpha,
                     weights=self.weights, return_combined_distances=True
                 )
-                return D, D1, D2, D3
+                return D, dist_list
             
             else:
                 D = func(X)
@@ -280,7 +294,7 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
     def _compute_point_dist(self, xi: np.ndarray, xr: np.ndarray) -> float:
         """Computes the distance between two individual vectors."""
         func = DIST_FUNCS.get(self.metric if self.metric not in MIXED_METRICS else 'ggower')
-        
+
         if self.metric == 'minkowski':
             d = func(xi, xr, self.q)
 
@@ -288,17 +302,18 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
             d = func(xi, xr, self.S_estimation_)
 
         elif self.metric == 'simple_gower':
-            D = func(xi, xr, self.range_estimation_, self.p1, self.p2, self.p3)
+            d = func(xi, xr, self.range_estimation_, self.p1, self.p2, self.p3)   # was `D =` (bug)
 
         elif self.metric in MIXED_METRICS:
             d = func(
-                xi, xr, p1=self.p1, p2=self.p2, p3=self.p3, d1=self.d1, d2=self.d2, d3=self.d3,
-                q=self.q, S=self.S_estimation_, 
-                geom_var_1=self.geom_var_1_, geom_var_2=self.geom_var_2_, geom_var_3=self.geom_var_3_
+                xi, xr, p1=self.p1, p2=self.p2, p3=self.p3,
+                d1=self.d1, d2=self.d2, d3=self.d3,
+                q=self.q, S=self.S_estimation_, geom_vars=self.geom_vars_
             )
         else:
             d = func(xi, xr)
         return d
+
 
     def fit(self, X: Union[np.ndarray, Any], y: Optional[Union[np.ndarray, Any]] = None, weights: Optional[list] = None):
         """Fits the model to the data."""
@@ -318,15 +333,18 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
 
         # 1. Distance computation
         self.dist_output = self._compute_dist_matrix(X_sample)
-        
+
         if self.metric in MIXED_METRICS:
-            D, D1, D2, D3 = self.dist_output
-            self.geom_var_1_ = geometric_variability(D1**2)
-            self.geom_var_2_ = geometric_variability(D2**2)
-            self.geom_var_3_ = geometric_variability(D3**2)
+            D, dist_list = self.dist_output
+            # Same weights as used inside generalized_gower_dist_matrix,
+            # so that predict() is consistent with the matrix used in fit().
+            self.geom_vars_ = tuple(
+                geometric_variability(Dj ** 2, self.weights) for Dj in dist_list
+            )
         else:
             D = self.dist_output
-            self.geom_var_1_ = self.geom_var_2_ = self.geom_var_3_ = None
+            self.geom_vars_ = None
+
 
         # 2. Base clustering fit
         self.clustering_method.fit(D)
@@ -347,7 +365,8 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
 
         # 4. Covariance Matrix
         self.S_estimation_ = get_covariance_matrix(
-            X_sample, self.metric, self.p1, self.d1, self.robust_method, self.alpha, self.weights
+            X_sample, self.metric, self.p1, self.p2, self.p3, self.d1,
+            self.robust_method, self.alpha, self.weights
         )
 
         # 6. Range (for simple gower)
