@@ -1,6 +1,6 @@
 polars
 numpy<=1.26.4
-robust-mixed-dist>=0.1.31
+robust-mixed-dist>=0.2.0
 pandas
 scikit-learn-extra
 tqdm
