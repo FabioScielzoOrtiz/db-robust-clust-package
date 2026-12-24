@@ -5,7 +5,7 @@ and heterogeneous datasets, i.e., datasets where for each unit multiple variable
 nature are observed. Clustering may be a challenging problem when data are of mixed-type and
 present an underlying correlation structure and outlying units.
 
-In the paper ***Grané, A., Scielzo-Ortiz, F.: New distance-based clustering algorithms for large mixed-type data, Submitted to Journal of Classification (2025)***, new efficient robust clustering algorithms able to deal with large mixed-type data are developed and implemented in a **new Python package**, called `db-robust-clust`, hosted in the official Python Package Index (PyPI), the standard repository of packages for the Python programming language:: https://pypi.org/project/db_robust_clust/. 
+In the paper ***Grané, A., Scielzo-Ortiz, F.: New distance-based robust clustering algorithms for large mixed-type data. Advances in Data Analysis and Classification 20(3), 923–963 (2026). https://doi.org/10.1007/s11634-026-00701-9***, new efficient robust clustering algorithms able to deal with large mixed-type data are developed and implemented in a **new Python package**, called `db-robust-clust`, hosted in the official Python Package Index (PyPI), the standard repository of packages for the Python programming language:: https://pypi.org/project/db_robust_clust/. 
 
 Their performance is analyzed in rather complex mixed-type datasets,
 both synthetic and real, where a wide variety of scenarios is considered regarding
@@ -16,3 +16,10 @@ efficiency of the new proposals are tested and compared to those of existing clu
 tering alternatives. In addition, the goodness and computing time of the methods
 under evaluation are tested on real datasets of varying sizes and patterns. MDS is
 used to visualize clustering results.
+
+## Changes in version 0.1.17
+
+- `labels_` and `predict()` now return plain integer arrays (`int`) in `SampleDistClustering` and `FoldSampleDistClustering`. Backends such as `kmedoids` return `uint64` labels, which made `np.bincount(model.labels_)` fail.
+- Faster `fit()` and `predict()`: the distances to the medoids are vectorised, that is, computed all at once with matrix operations instead of one pair at a time, and the robust covariance matrix is estimated only once. The algorithms do not change. `simple_gower` is still computed one pair at a time.
+- Requires `robust-mixed-dist>=0.2.1`.
+- README: updated reference to the published article (ADAC, 2026).

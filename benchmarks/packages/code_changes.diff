@@ -1,0 +1,572 @@
+--- robust_mixed_dist-0.2.0/README.md
++++ robust_mixed_dist-0.2.1/README.md
+@@ -17,6 +17,11 @@
+ 
+ - **Paper link:** https://raco.cat/index.php/SORT/article/view/9900373
+ 
++## Changes in version 0.2.1
++
++- `S_robust` computes each robust variance once per variable instead of once per pair of variables, which makes it faster. Results do not change.
++- The distance matrix functions of generalized Gower and related metric scaling accept precomputed covariance matrices through the new argument `S`.
++
+ ## Changes in version 0.2.0
+ 
+ - `simple_gower_dist` and `simple_gower_dist_matrix` now compute Gower's (1971) distance, $\sqrt{1-s}$, where $s$ averages the partial similarities over the valid comparisons: range-normalised for quantitative variables, Jaccard for binary variables (double absences are not counted) and simple matching for multi-class variables. Missing values (NaN) are allowed and are not counted. Previous versions returned the sum of the three block distances, so results differ from versions <= 0.1.31.
+--- robust_mixed_dist-0.2.0/robust_mixed_dist/mixed.py
++++ robust_mixed_dist-0.2.1/robust_mixed_dist/mixed.py
+@@ -413,7 +413,7 @@
+ 
+ def compute_dist_matrices(
+         X, p1, p2, p3, d1, d2, d3, q=1, 
+-        robust_method='trimmed', epsilon=0.05, alpha=0.05, n_iters=20, weights=None
++        robust_method='trimmed', epsilon=0.05, alpha=0.05, n_iters=20, weights=None, S=None
+ ):
+     """
+     Calculates the distance matrices that are involved in the Generalized Gower distance.
+@@ -429,6 +429,8 @@
+       epsilon: parameter used by the Delvin algorithm that is used when computing the robust covariance matrix. Only needed when d1 = 'robust_mahalanobis'.
+       n_iter: maximum number of iterations used by the Delvin algorithm. Only needed when d1 = 'robust_mahalanobis'.
+       weights: the sample weights. Only used if provided and d1 = 'robust_mahalanobis'.  
++      S: robust covariance matrix of the quantitative variables, if already computed. Only used if d1 = 'robust_mahalanobis'.
++         If None, it is computed here.
+         
+     Returns:
+       D1, D2, D3: the distances matrices associated to the quantitative, binary and multi-class variables, respectively.
+@@ -450,7 +452,9 @@
+         if d1 == 'minkowski':
+             D1 = dist_matrix_objects[d1](X_quant, q)
+         elif d1 == 'robust_mahalanobis':
+-            S_robust_est = S_robust(X=X_quant, method=robust_method, alpha=alpha, epsilon=epsilon, n_iters=n_iters, weights=weights)
++            S_robust_est = S if S is not None else S_robust(
++                X=X_quant, method=robust_method, alpha=alpha, epsilon=epsilon, n_iters=n_iters, weights=weights
++            )
+             D1 = dist_matrix_objects[d1](X_quant, S_robust=S_robust_est)
+         else:
+             D1 = dist_matrix_objects[d1](X_quant)
+@@ -466,7 +470,7 @@
+ 
+ def compute_dist_matrices_by_block(
+         X, p1, p2, p3, d1, d2, d3,
+-        q=1, robust_method='trimmed', epsilon=0.05, alpha=0.05, n_iters=20, weights=None
++        q=1, robust_method='trimmed', epsilon=0.05, alpha=0.05, n_iters=20, weights=None, S=None
+ ):
+     """
+     Computes one distance matrix per block: k quantitative blocks (defined by p1),
+@@ -481,6 +485,8 @@
+         q  : int or list of ints of length k (Minkowski parameter per block).
+         robust_method, epsilon, alpha, n_iters, weights : robust covariance
+             parameters, global across blocks (used when a block uses 'robust_mahalanobis').
++        S : covariance matrix per block, as returned by compute_S_by_block, if already
++            computed. Only used by the 'robust_mahalanobis' blocks. If None, it is computed here.
+ 
+     Returns:
+         dist_list : list of k + 2 (n x n) arrays [D_q1, ..., D_qk, D_bin, D_multi].
+@@ -490,19 +496,20 @@
+     k = len(quant_blocks)
+     d1_list = _normalize_d1_per_block(d1, k)
+     q_list  = _normalize_per_block(q, k, 'q')
++    S_list  = _normalize_per_block(S, k, 'S')
+     n = quant_blocks[0].shape[0]   # always exists, even with 0 columns
+ 
+     dist_matrix_objects = get_dist_matrix_objects()
+     dist_list = []
+ 
+-    for X_q, d1_i, q_i in zip(quant_blocks, d1_list, q_list):
++    for X_q, d1_i, q_i, S_i in zip(quant_blocks, d1_list, q_list, S_list):
+         if X_q.shape[1] == 0:
+             dist_list.append(np.zeros((n, n)))
+             continue
+         D_q, _, _ = compute_dist_matrices(
+             X=X_q, p1=X_q.shape[1], p2=0, p3=0, d1=d1_i, d2=d2, d3=d3,
+             q=q_i, robust_method=robust_method, epsilon=epsilon,
+-            alpha=alpha, n_iters=n_iters, weights=weights
++            alpha=alpha, n_iters=n_iters, weights=weights, S=S_i
+         )
+         dist_list.append(D_q)
+ 
+@@ -669,7 +676,7 @@
+ def generalized_gower_dist_matrix(
+         X, p1, p2, p3, d1, d2, d3, 
+         q=1, robust_method='trimmed', alpha=0.05, epsilon=0.05, n_iters=20, weights=None,
+-        return_combined_distances = False
++        return_combined_distances = False, S=None
+     ):        
+     """
+     Calculates the Generalized Gower matrix for a data matrix.
+@@ -696,6 +703,8 @@
+         epsilon : parameter used by the Delvin transformation. epsilon=0.05 is recommended. Only needed when d1 = 'robust_mahalanobis'.
+         n_iter : maximum number of iterations run by the Delvin algorithm. Only needed when d1 = 'robust_mahalanobis'.
+         weights: the sample weights. Only used if provided and d1 = 'robust_mahalanobis'.  
++        S: covariance matrix per quantitative block, as returned by compute_S_by_block, if already computed.
++           Only used by the 'robust_mahalanobis' blocks. If None, it is computed here.
+     
+     Returns:
+         dist : (n x n) Generalized Gower distance matrix.
+@@ -706,7 +715,7 @@
+     dist_list = compute_dist_matrices_by_block(
+         X=X, p1=p1, p2=p2, p3=p3, d1=d1, d2=d2, d3=d3,
+         q=q, robust_method=robust_method, epsilon=epsilon,
+-        alpha=alpha, n_iters=n_iters, weights=weights
++        alpha=alpha, n_iters=n_iters, weights=weights, S=S
+     )
+ 
+     n = dist_list[0].shape[0]
+@@ -1106,7 +1115,7 @@
+         X, p1, p2, p3, d1, d2, d3,
+         q=1, robust_method='trimmed', epsilon=0.05, alpha=0.05, n_iters=20,
+         weights=None, Gs_PSD_transformation=True, n_components=10,
+-        atol=1e-7, return_combined_distances=False
++        atol=1e-7, return_combined_distances=False, S=None
+ ):
+     """
+     Calculates a faster estimation of the Related Metric Scaling matrix.
+@@ -1116,6 +1125,8 @@
+         n_components : number of components for the truncated SVD used in the
+                        faster Gram-matrix square-root approximation.
+         atol         : numerical tolerance for zero-clamping.
++        S            : covariance matrix per quantitative block (see
++                       generalized_gower_dist_matrix).
+     """
+ 
+     # ------------------------------------------------------------------ #
+@@ -1125,7 +1136,7 @@
+     dist_list = compute_dist_matrices_by_block(
+         X=X, p1=p1, p2=p2, p3=p3, d1=d1, d2=d2, d3=d3,
+         q=q, robust_method=robust_method, epsilon=epsilon,
+-        alpha=alpha, n_iters=n_iters, weights=weights
++        alpha=alpha, n_iters=n_iters, weights=weights, S=S
+     )
+ 
+     # ------------------------------------------------------------------ #
+--- robust_mixed_dist-0.2.0/robust_mixed_dist/quantitative.py
++++ robust_mixed_dist-0.2.1/robust_mixed_dist/quantitative.py
+@@ -376,7 +376,7 @@
+     
+ ################################################################################
+ 
+-def robust_corr(Xj, Xr, method, alpha=None) :
++def robust_corr(Xj, Xr, method, alpha=None, var_j=None, var_r=None) :
+     """
+     Compute the robust correlation between `Xj` and `Xr` by different methods.
+ 
+@@ -385,6 +385,7 @@
+     Xj, Xr : two vectors representing a quantitative statistical variables.  
+     method: the method to be used for computing the robust variance of `Xj`. Must be an string in ['MAD', 'trimmed', 'winsorized'].
+     alpha : a real number in [0,1] that is used if `method` is 'trimmed' or 'winsorized'. 
++    var_j, var_r : robust variances of `Xj` and `Xr`, if already computed. If None, they are computed here.
+ 
+     Returns
+     -------
+@@ -400,20 +401,25 @@
+     elif isinstance(Xr, pd.Series):
+         Xr = Xr.to_numpy()
+ 
++    if var_j is None:
++        var_j = robust_var(Xj, method, alpha)
++    if var_r is None:
++        var_r = robust_var(Xr, method, alpha)
++
+     # Si la varianza robusta de X_j es cero, la version estandarizada de X_j es la propia X_j.
+-    if robust_var(Xj, method, alpha) == 0 :
++    if var_j == 0 :
+         Xj_std = Xj
+     # Si la varianza robusta de X_j es distinta de cero.
+     else :
+        # Se estandariza X_j como se especifica en la seccion 7.2.2.
+-        Xj_std = Xj / np.sqrt(robust_var(Xj, method, alpha))
++        Xj_std = Xj / np.sqrt(var_j)
+     # Si la varianza robusta de X_r es cero, la version estandarizada de X_r es la propia X_r.
+-    if np.sqrt(robust_var(Xr, method, alpha)) == 0 :
++    if np.sqrt(var_r) == 0 :
+         Xr_std = Xr
+     # Si la varianza robusta de X_res distinta de cero.
+     else :
+       # Se estandariza X_r como se especifica en la seccion 7.2.2.  
+-      Xr_std = Xr / np.sqrt(robust_var(Xr, method, alpha))
++      Xr_std = Xr / np.sqrt(var_r)
+       
+     # Se calcula la correlacion robusta como se especifica en la seccion 7.2.2, evitando problemas de divisionalidad.
+     robust_var_3 = robust_var(Xj_std + Xr_std, method, alpha)
+@@ -449,9 +455,13 @@
+     p = X.shape[1]
+     M =  np.zeros((p,p))
+ 
++    # The robust variance of each variable is computed once, not once per pair.
++    robust_vars = [robust_var(X[:,j], method, alpha) for j in range(0,p)]
++
+     for j,r in product(range(0,p), range(0,p)) :
+ 
+-        M[j,r] = robust_corr(Xj=X[:,j], Xr=X[:,r], method=method, alpha=alpha)
++        M[j,r] = robust_corr(Xj=X[:,j], Xr=X[:,r], method=method, alpha=alpha,
++                             var_j=robust_vars[j], var_r=robust_vars[r])
+ 
+     return M
+ 
+--- robust_mixed_dist-0.2.0/setup.py
++++ robust_mixed_dist-0.2.1/setup.py
+@@ -5,7 +5,7 @@
+ 
+ setup(
+     name="robust-mixed-dist",
+-    version="0.2.0",
++    version="0.2.1",
+     author="Fabio Scielzo-Ortiz",
+     author_email="fabio.scielzoortiz@gmail.com",
+     description="Compute statistical robust distances for mixed data.",
+--- db_robust_clust-0.1.16/README.md
++++ db_robust_clust-0.1.17/README.md
+@@ -5,7 +5,7 @@
+ nature are observed. Clustering may be a challenging problem when data are of mixed-type and
+ present an underlying correlation structure and outlying units.
+ 
+-In the paper ***Grané, A., Scielzo-Ortiz, F.: New distance-based clustering algorithms for large mixed-type data, Submitted to Journal of Classification (2025)***, new efficient robust clustering algorithms able to deal with large mixed-type data are developed and implemented in a **new Python package**, called `db-robust-clust`, hosted in the official Python Package Index (PyPI), the standard repository of packages for the Python programming language:: https://pypi.org/project/db_robust_clust/. 
++In the paper ***Grané, A., Scielzo-Ortiz, F.: New distance-based robust clustering algorithms for large mixed-type data. Advances in Data Analysis and Classification 20(3), 923–963 (2026). https://doi.org/10.1007/s11634-026-00701-9***, new efficient robust clustering algorithms able to deal with large mixed-type data are developed and implemented in a **new Python package**, called `db-robust-clust`, hosted in the official Python Package Index (PyPI), the standard repository of packages for the Python programming language:: https://pypi.org/project/db_robust_clust/. 
+ 
+ Their performance is analyzed in rather complex mixed-type datasets,
+ both synthetic and real, where a wide variety of scenarios is considered regarding
+@@ -15,4 +15,11 @@
+ efficiency of the new proposals are tested and compared to those of existing clus-
+ tering alternatives. In addition, the goodness and computing time of the methods
+ under evaluation are tested on real datasets of varying sizes and patterns. MDS is
+-used to visualize clustering results.
+\ No newline at end of file
++used to visualize clustering results.
++
++## Changes in version 0.1.17
++
++- `labels_` and `predict()` now return plain integer arrays (`int`) in `SampleDistClustering` and `FoldSampleDistClustering`. Backends such as `kmedoids` return `uint64` labels, which made `np.bincount(model.labels_)` fail.
++- Faster `fit()` and `predict()`: the distances to the medoids are vectorised, that is, computed all at once with matrix operations instead of one pair at a time, and the robust covariance matrix is estimated only once. The algorithms do not change. `simple_gower` is still computed one pair at a time.
++- Requires `robust-mixed-dist>=0.2.1`.
++- README: updated reference to the published article (ADAC, 2026).
+--- db_robust_clust-0.1.16/db_robust_clust/models.py
++++ db_robust_clust-0.1.17/db_robust_clust/models.py
+@@ -1,6 +1,7 @@
+ #####################################################################################################################
+ 
+ import numpy as np
++from scipy.spatial.distance import cdist
+ from typing import Any, Optional, Tuple, List, Union
+ from sklearn.base import BaseEstimator, ClusterMixin, clone
+ from sklearn.utils.validation import check_array, check_is_fitted
+@@ -37,6 +38,9 @@
+     related_metric_scaling_dist_matrix_faster,
+     geometric_variability,
+     compute_S_by_block,
++    _get_quantitative_blocks,
++    _normalize_d1_per_block,
++    _normalize_per_block,
+ )
+ 
+ 
+@@ -161,6 +165,38 @@
+ 
+ 
+ #####################################################################################################################
++
++def block_dist_to_medoids(X: np.ndarray, M: np.ndarray, dist: str, q: int = 1, S: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
++    """
++    Computes the (n x k) matrix of distances between the rows of `X` and the rows of `M` (the medoids)
++    for a single distance, in one call. Returns None if the distance has no block version, so that
++    the caller can fall back to the point-to-point functions.
++    """
++    X, M = np.asarray(X, dtype=float), np.asarray(M, dtype=float)
++
++    if dist == 'minkowski':
++        return cdist(X, M, metric='minkowski', p=q)
++    if dist == 'mahalanobis':
++        return cdist(X, M, metric='mahalanobis', VI=np.linalg.inv(S))
++    if dist == 'robust_mahalanobis':
++        # Same inverse as in robust_mixed_dist, but computed once instead of once per distance.
++        S_pinv = np.linalg.pinv(S)
++        return cdist(X, M, metric='mahalanobis', VI=(S_pinv + S_pinv.T) / 2)
++    if dist == 'jaccard':
++        # Joint absences are ignored; two units with no presences are at distance 0.
++        X_1, M_1 = (X != 0).astype(float), (M != 0).astype(float)
++        both = X_1 @ M_1.T
++        any_ = X_1.sum(axis=1)[:, None] + M_1.sum(axis=1)[None, :] - both
++        return np.divide(any_ - both, any_, out=np.zeros_like(any_), where=any_ > 0)
++    if dist == 'sokal':
++        X_1, M_1 = (X != 0).astype(float), (M != 0).astype(float)
++        diff = X_1.sum(axis=1)[:, None] + M_1.sum(axis=1)[None, :] - 2 * (X_1 @ M_1.T)
++        return 2 * diff / (X.shape[1] + diff)
++    if dist in ('euclidean', 'canberra', 'hamming'):
++        return cdist(X, M, metric=dist)
++    return None
++
++#####################################################################################################################
+ # 3. ESTIMATOR CLASS (Scikit-Learn API Compatible)
+ #####################################################################################################################
+ 
+@@ -271,9 +307,7 @@
+                 D = func(X, self.q)
+             
+             elif self.metric == 'robust_mahalanobis':
+-                # Assumes S_robust_est should be computed internally or use the general one
+-                S_est = S_robust(X, method=self.robust_method, alpha=self.alpha, weights=self.weights)
+-                D = func(X, S_est)
++                D = func(X, self.S_estimation_)
+ 
+             elif self.metric == 'simple_gower':
+                 D = func(X, self.p1, self.p2, self.p3)
+@@ -282,7 +316,7 @@
+                 D, dist_list = func(
+                     X, self.p1, self.p2, self.p3, self.d1, self.d2, self.d3,
+                     q=self.q, robust_method=self.robust_method, alpha=self.alpha,
+-                    weights=self.weights, return_combined_distances=True
++                    weights=self.weights, return_combined_distances=True, S=self.S_estimation_
+                 )
+                 return D, dist_list
+             
+@@ -315,6 +349,44 @@
+         return d
+ 
+ 
++    def _compute_dist_to_medoids(self, X: np.ndarray) -> np.ndarray:
++        """
++        Computes the (n x k) matrix of distances between the rows of `X` and the medoids.
++        It works by blocks of variables, with matrix operations. If some distance has no block
++        version, the distances are computed one by one with `_compute_point_dist`.
++        """
++        M = self.medoid_vectors_
++        D = None
++
++        if self.metric in MIXED_METRICS:
++            quant_X, bin_X, multi_X = _get_quantitative_blocks(X, self.p1, self.p2, self.p3)
++            quant_M, bin_M, multi_M = _get_quantitative_blocks(M, self.p1, self.p2, self.p3)
++            n_blocks = len(quant_X)
++            dists = _normalize_d1_per_block(self.d1, n_blocks) + [self.d2, self.d3]
++            qs = _normalize_per_block(self.q, n_blocks, 'q') + [None, None]
++            Ss = _normalize_per_block(self.S_estimation_, n_blocks, 'S') + [None, None]
++
++            D_2_sum = np.zeros((X.shape[0], M.shape[0]))
++            for X_b, M_b, dist, q, S, geom_var in zip(
++                quant_X + [bin_X, multi_X], quant_M + [bin_M, multi_M], dists, qs, Ss, self.geom_vars_
++            ):
++                if X_b is None or X_b.shape[1] == 0:
++                    continue
++                D_b = block_dist_to_medoids(X_b, M_b, dist, q=q, S=S)
++                if D_b is None:
++                    break
++                # Same standardisation as in generalized_gower_dist
++                D_2_sum += D_b ** 2 / geom_var if geom_var > 1e-10 else D_b ** 2
++            else:
++                D = np.sqrt(D_2_sum)
++
++        elif self.metric != 'simple_gower':
++            D = block_dist_to_medoids(X, M, self.metric, q=self.q, S=self.S_estimation_)
++
++        if D is None:
++            D = np.array([[self._compute_point_dist(x, m) for m in M] for x in X])
++        return D
++
+     def fit(self, X: Union[np.ndarray, Any], y: Optional[Union[np.ndarray, Any]] = None, weights: Optional[list] = None):
+         """Fits the model to the data."""
+         # Safely and uniformly converts Polars/Pandas to Numpy
+@@ -331,7 +403,13 @@
+         if weights is not None:
+             self.weights = weights[self.sample_idx] 
+ 
+-        # 1. Distance computation
++        # 1. Covariance matrix, computed once: used by the distance matrix and by predict()
++        self.S_estimation_ = get_covariance_matrix(
++            X_sample, self.metric, self.p1, self.p2, self.p3, self.d1,
++            self.robust_method, self.alpha, self.weights
++        )
++
++        # 2. Distance computation
+         self.dist_output = self._compute_dist_matrix(X_sample)
+ 
+         if self.metric in MIXED_METRICS:
+@@ -346,10 +424,10 @@
+             self.geom_vars_ = None
+ 
+ 
+-        # 2. Base clustering fit
++        # 3. Base clustering fit
+         self.clustering_method.fit(D)
+ 
+-        # 3. Medoid and Label extraction
++        # 4. Medoid and Label extraction
+         if hasattr(self.clustering_method, 'labels_'): # scikit-learn
+             sample_labels = self.clustering_method.labels_
+             self.medoid_indices_ = self.clustering_method.medoid_indices_
+@@ -363,45 +441,35 @@
+         # This completely avoids indexing errors later and saves memory.
+         self.medoid_vectors_ = X_sample[self.medoid_indices_, :]
+ 
+-        # 4. Covariance Matrix
+-        self.S_estimation_ = get_covariance_matrix(
+-            X_sample, self.metric, self.p1, self.p2, self.p3, self.d1,
+-            self.robust_method, self.alpha, self.weights
+-        )
+-
+-        # 6. Range (for simple gower)
++        # 5. Range (for simple gower)
+         self.range_estimation_ = get_range(
+             X_sample, self.metric, self.p1
+         )
+ 
+-        # 7. Predict remaining sample
++        # 6. Predict remaining sample
+         out_sample_labels = self.predict(X_out_sample) if X_out_sample.shape[0] > 0 else np.array([])
+         
+-        # 8. Reconstruct ordered labels
++        # 7. Reconstruct ordered labels
+         data_idx_shuffled = np.concatenate([self.sample_idx, out_sample_idx])
+         labels_shuffled = np.concatenate([sample_labels, out_sample_labels])
+         
+-        self.labels_ = labels_shuffled[np.argsort(data_idx_shuffled)]
++        # Plain integer labels (backends such as kmedoids return uint64, which breaks np.bincount)
++        self.labels_ = labels_shuffled[np.argsort(data_idx_shuffled)].astype(int)
+ 
+         return self
+ 
+-    def predict(self, X: Union[np.ndarray, Any]) -> List[int]:
++    def predict(self, X: Union[np.ndarray, Any]) -> np.ndarray:
+         """Assigns labels to new data based on the nearest medoid."""
+         check_is_fitted(self, ['medoid_indices_', 'medoid_vectors_'])
+         X = check_array(X, accept_sparse=False, dtype=None)
+         
+-        predicted_labels = []
+-        for x_new in X:
+-            # Iterate directly over the saved medoid vectors
+-            distances = [self._compute_point_dist(x_new, mv) for mv in self.medoid_vectors_]
+-            # Find the position of the minimum distance (0, 1, 2, ...)
+-            nearest_idx_in_array = np.argmin(distances)
+-            
+-            # Retrieve the original label assigned to that medoid position
+-            original_medoid_idx = self.medoid_indices_[nearest_idx_in_array]
+-            predicted_labels.append(self.medoids_idx_labels_[original_medoid_idx])
++        # Position of the nearest medoid (0, 1, 2, ...) for each unit
++        nearest = np.argmin(self._compute_dist_to_medoids(X), axis=1)
++
++        # Original label assigned to each medoid position
++        medoid_labels = [self.medoids_idx_labels_[idx] for idx in self.medoid_indices_]
+ 
+-        return predicted_labels
++        return np.asarray([medoid_labels[j] for j in nearest], dtype=int)
+ 
+ #####################################################################################################################
+ 
+@@ -524,10 +592,10 @@
+             # 3. Assign them the global meta-label
+             final_labels[original_indices] = meta_label
+                 
+-        self.labels_ = final_labels
++        self.labels_ = final_labels.astype(int)
+         return self
+ 
+-    def predict(self, X: Union[np.ndarray, Any]) -> List[int]:
++    def predict(self, X: Union[np.ndarray, Any]) -> np.ndarray:
+         """Assigns labels to new data delegating to the meta-model."""
+         # check_is_fitted(self, ['meta_model_'])
+         
+--- db_robust_clust-0.1.16/setup.py
++++ db_robust_clust-0.1.17/setup.py
+@@ -5,7 +5,7 @@
+ 
+ setup(
+     name="db-robust-clust",
+-    version="0.1.16",
++    version="0.1.17",
+     author="Fabio Scielzo Ortiz",
+     author_email="fabio.scielzoortiz@gmail.com",
+     description="Apply distance based robust clustering for mixed data.",
+@@ -18,7 +18,7 @@
+         "License :: OSI Approved :: MIT License",
+         "Operating System :: OS Independent",
+     ],
+-    install_requires=['polars','numpy<=1.26.4', 'robust-mixed-dist>=0.2.0', 'pandas', 'scikit-learn-extra', 
++    install_requires=['polars','numpy<=1.26.4', 'robust-mixed-dist>=0.2.1', 'pandas', 'scikit-learn-extra', 
+                       'tqdm', 'setuptools', 'pyarrow', 'matplotlib', 'seaborn'],
+     python_requires=">=3.7"
+ )
+\ No newline at end of file
+--- db_robust_clust-0.1.16/tests/test_block_assignment.py
++++ db_robust_clust-0.1.17/tests/test_block_assignment.py
+@@ -0,0 +1,85 @@
++"""
++The vectorised assignment must give the same distances and labels as the point-to-point functions.
++Run with: python -m pytest tests
++"""
++import numpy as np
++import pytest
++from kmedoids import KMedoids
++
++from db_robust_clust.models import SampleDistClustering, FoldSampleDistClustering
++
++P2, P3 = 3, 2
++
++
++def make_data(n, p1, seed):
++    """Mixed data with 3 groups and 5% of outliers in the quantitative variables."""
++    rng = np.random.default_rng(seed)
++    p = p1 + P2 + P3
++    centers = rng.uniform(-4, 4, (3, p))
++    X = centers[rng.integers(0, 3, n)] + rng.normal(0, 2, (n, p))
++    outliers = rng.choice(n, n // 20, replace=False)
++    X[outliers, :p1] += rng.uniform(-40, 40, (len(outliers), p1))
++    X[:, p1:p1 + P2] = X[:, p1:p1 + P2] > 0
++    X[:, p1 + P2:] = np.digitize(X[:, p1 + P2:], [-3, 0, 3])
++    return X
++
++
++def base_method():
++    return KMedoids(n_clusters=3, metric='precomputed', method='pam', init='build', random_state=0)
++
++
++def point_to_point(model, X):
++    return np.array([[model._compute_point_dist(x, m) for m in model.medoid_vectors_] for x in X])
++
++
++CONFIGS = [
++    dict(p1=4, d1='robust_mahalanobis', d2='jaccard', robust_method='trimmed'),
++    dict(p1=4, d1='robust_mahalanobis', d2='jaccard', robust_method='MAD'),
++    dict(p1=4, d1='robust_mahalanobis', d2='sokal', robust_method='winsorized'),
++    dict(p1=4, d1='mahalanobis', d2='sokal'),
++    dict(p1=4, d1='euclidean', d2='jaccard'),
++    dict(p1=4, d1='minkowski', d2='jaccard', q=3),
++    dict(p1=4, d1='canberra', d2='jaccard'),
++    dict(p1=[2, 2], d1=['robust_mahalanobis', 'euclidean'], d2='jaccard'),
++]
++
++
++@pytest.mark.parametrize('config', CONFIGS)
++def test_same_distances_and_labels(config):
++    X = make_data(400, 4, seed=1)
++    X_new = make_data(200, 4, seed=2)
++    model = SampleDistClustering(
++        base_method(), metric='ggower', frac_sample_size=0.4, p2=P2, p3=P3, d3='hamming', **config
++    ).fit(X)
++
++    D = point_to_point(model, X_new)
++    np.testing.assert_allclose(model._compute_dist_to_medoids(X_new), D, rtol=1e-10, atol=1e-12)
++
++    labels = [model.medoids_idx_labels_[i] for i in model.medoid_indices_]
++    np.testing.assert_array_equal(model.predict(X_new), [labels[j] for j in D.argmin(axis=1)])
++
++
++@pytest.mark.parametrize('metric', ['euclidean', 'minkowski', 'canberra', 'mahalanobis', 'robust_mahalanobis'])
++def test_quantitative_metrics(metric):
++    X = make_data(400, 4, seed=3)[:, :4]
++    model = SampleDistClustering(base_method(), metric=metric, frac_sample_size=0.4, q=2).fit(X)
++    np.testing.assert_allclose(model._compute_dist_to_medoids(X), point_to_point(model, X), rtol=1e-10, atol=1e-12)
++
++
++def test_qfold_labels_every_unit():
++    X = make_data(600, 4, seed=4)
++    model = FoldSampleDistClustering(
++        base_method(), metric='ggower', n_splits=4, frac_sample_size=0.4, meta_frac_sample_size=1,
++        p1=4, p2=P2, p3=P3, d1='robust_mahalanobis', d2='jaccard', d3='hamming'
++    ).fit(X)
++    assert len(model.labels_) == len(X)
++    assert (model.labels_ >= 0).all()
++
++
++def test_labels_are_plain_integers():
++    X = make_data(400, 4, seed=5)
++    model = SampleDistClustering(base_method(), frac_sample_size=0.3, metric='ggower', p1=4, p2=P2, p3=P3,
++                                 d1='robust_mahalanobis', d2='jaccard', d3='hamming')
++    model.fit(X)
++    assert model.labels_.dtype == int
++    assert model.predict(X).dtype == int

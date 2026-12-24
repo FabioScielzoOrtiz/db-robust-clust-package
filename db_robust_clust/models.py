@@ -1,6 +1,7 @@
 #####################################################################################################################
 
 import numpy as np
+from scipy.spatial.distance import cdist
 from typing import Any, Optional, Tuple, List, Union
 from sklearn.base import BaseEstimator, ClusterMixin, clone
 from sklearn.utils.validation import check_array, check_is_fitted
@@ -37,6 +38,9 @@ from robust_mixed_dist.mixed import (
     related_metric_scaling_dist_matrix_faster,
     geometric_variability,
     compute_S_by_block,
+    _get_quantitative_blocks,
+    _normalize_d1_per_block,
+    _normalize_per_block,
 )
 
 
@@ -161,6 +165,38 @@ def get_range(
 
 
 #####################################################################################################################
+
+def block_dist_to_medoids(X: np.ndarray, M: np.ndarray, dist: str, q: int = 1, S: Optional[np.ndarray] = None) -> Optional[np.ndarray]:
+    """
+    Computes the (n x k) matrix of distances between the rows of `X` and the rows of `M` (the medoids)
+    for a single distance, in one call. Returns None if the distance has no block version, so that
+    the caller can fall back to the point-to-point functions.
+    """
+    X, M = np.asarray(X, dtype=float), np.asarray(M, dtype=float)
+
+    if dist == 'minkowski':
+        return cdist(X, M, metric='minkowski', p=q)
+    if dist == 'mahalanobis':
+        return cdist(X, M, metric='mahalanobis', VI=np.linalg.inv(S))
+    if dist == 'robust_mahalanobis':
+        # Same inverse as in robust_mixed_dist, but computed once instead of once per distance.
+        S_pinv = np.linalg.pinv(S)
+        return cdist(X, M, metric='mahalanobis', VI=(S_pinv + S_pinv.T) / 2)
+    if dist == 'jaccard':
+        # Joint absences are ignored; two units with no presences are at distance 0.
+        X_1, M_1 = (X != 0).astype(float), (M != 0).astype(float)
+        both = X_1 @ M_1.T
+        any_ = X_1.sum(axis=1)[:, None] + M_1.sum(axis=1)[None, :] - both
+        return np.divide(any_ - both, any_, out=np.zeros_like(any_), where=any_ > 0)
+    if dist == 'sokal':
+        X_1, M_1 = (X != 0).astype(float), (M != 0).astype(float)
+        diff = X_1.sum(axis=1)[:, None] + M_1.sum(axis=1)[None, :] - 2 * (X_1 @ M_1.T)
+        return 2 * diff / (X.shape[1] + diff)
+    if dist in ('euclidean', 'canberra', 'hamming'):
+        return cdist(X, M, metric=dist)
+    return None
+
+#####################################################################################################################
 # 3. ESTIMATOR CLASS (Scikit-Learn API Compatible)
 #####################################################################################################################
 
@@ -271,9 +307,7 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
                 D = func(X, self.q)
             
             elif self.metric == 'robust_mahalanobis':
-                # Assumes S_robust_est should be computed internally or use the general one
-                S_est = S_robust(X, method=self.robust_method, alpha=self.alpha, weights=self.weights)
-                D = func(X, S_est)
+                D = func(X, self.S_estimation_)
 
             elif self.metric == 'simple_gower':
                 D = func(X, self.p1, self.p2, self.p3)
@@ -282,7 +316,7 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
                 D, dist_list = func(
                     X, self.p1, self.p2, self.p3, self.d1, self.d2, self.d3,
                     q=self.q, robust_method=self.robust_method, alpha=self.alpha,
-                    weights=self.weights, return_combined_distances=True
+                    weights=self.weights, return_combined_distances=True, S=self.S_estimation_
                 )
                 return D, dist_list
             
@@ -315,6 +349,44 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
         return d
 
 
+    def _compute_dist_to_medoids(self, X: np.ndarray) -> np.ndarray:
+        """
+        Computes the (n x k) matrix of distances between the rows of `X` and the medoids.
+        It works by blocks of variables, with matrix operations. If some distance has no block
+        version, the distances are computed one by one with `_compute_point_dist`.
+        """
+        M = self.medoid_vectors_
+        D = None
+
+        if self.metric in MIXED_METRICS:
+            quant_X, bin_X, multi_X = _get_quantitative_blocks(X, self.p1, self.p2, self.p3)
+            quant_M, bin_M, multi_M = _get_quantitative_blocks(M, self.p1, self.p2, self.p3)
+            n_blocks = len(quant_X)
+            dists = _normalize_d1_per_block(self.d1, n_blocks) + [self.d2, self.d3]
+            qs = _normalize_per_block(self.q, n_blocks, 'q') + [None, None]
+            Ss = _normalize_per_block(self.S_estimation_, n_blocks, 'S') + [None, None]
+
+            D_2_sum = np.zeros((X.shape[0], M.shape[0]))
+            for X_b, M_b, dist, q, S, geom_var in zip(
+                quant_X + [bin_X, multi_X], quant_M + [bin_M, multi_M], dists, qs, Ss, self.geom_vars_
+            ):
+                if X_b is None or X_b.shape[1] == 0:
+                    continue
+                D_b = block_dist_to_medoids(X_b, M_b, dist, q=q, S=S)
+                if D_b is None:
+                    break
+                # Same standardisation as in generalized_gower_dist
+                D_2_sum += D_b ** 2 / geom_var if geom_var > 1e-10 else D_b ** 2
+            else:
+                D = np.sqrt(D_2_sum)
+
+        elif self.metric != 'simple_gower':
+            D = block_dist_to_medoids(X, M, self.metric, q=self.q, S=self.S_estimation_)
+
+        if D is None:
+            D = np.array([[self._compute_point_dist(x, m) for m in M] for x in X])
+        return D
+
     def fit(self, X: Union[np.ndarray, Any], y: Optional[Union[np.ndarray, Any]] = None, weights: Optional[list] = None):
         """Fits the model to the data."""
         # Safely and uniformly converts Polars/Pandas to Numpy
@@ -331,7 +403,13 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
         if weights is not None:
             self.weights = weights[self.sample_idx] 
 
-        # 1. Distance computation
+        # 1. Covariance matrix, computed once: used by the distance matrix and by predict()
+        self.S_estimation_ = get_covariance_matrix(
+            X_sample, self.metric, self.p1, self.p2, self.p3, self.d1,
+            self.robust_method, self.alpha, self.weights
+        )
+
+        # 2. Distance computation
         self.dist_output = self._compute_dist_matrix(X_sample)
 
         if self.metric in MIXED_METRICS:
@@ -346,10 +424,10 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
             self.geom_vars_ = None
 
 
-        # 2. Base clustering fit
+        # 3. Base clustering fit
         self.clustering_method.fit(D)
 
-        # 3. Medoid and Label extraction
+        # 4. Medoid and Label extraction
         if hasattr(self.clustering_method, 'labels_'): # scikit-learn
             sample_labels = self.clustering_method.labels_
             self.medoid_indices_ = self.clustering_method.medoid_indices_
@@ -363,45 +441,35 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
         # This completely avoids indexing errors later and saves memory.
         self.medoid_vectors_ = X_sample[self.medoid_indices_, :]
 
-        # 4. Covariance Matrix
-        self.S_estimation_ = get_covariance_matrix(
-            X_sample, self.metric, self.p1, self.p2, self.p3, self.d1,
-            self.robust_method, self.alpha, self.weights
-        )
-
-        # 6. Range (for simple gower)
+        # 5. Range (for simple gower)
         self.range_estimation_ = get_range(
             X_sample, self.metric, self.p1
         )
 
-        # 7. Predict remaining sample
+        # 6. Predict remaining sample
         out_sample_labels = self.predict(X_out_sample) if X_out_sample.shape[0] > 0 else np.array([])
         
-        # 8. Reconstruct ordered labels
+        # 7. Reconstruct ordered labels
         data_idx_shuffled = np.concatenate([self.sample_idx, out_sample_idx])
         labels_shuffled = np.concatenate([sample_labels, out_sample_labels])
         
-        self.labels_ = labels_shuffled[np.argsort(data_idx_shuffled)]
+        # Plain integer labels (backends such as kmedoids return uint64, which breaks np.bincount)
+        self.labels_ = labels_shuffled[np.argsort(data_idx_shuffled)].astype(int)
 
         return self
 
-    def predict(self, X: Union[np.ndarray, Any]) -> List[int]:
+    def predict(self, X: Union[np.ndarray, Any]) -> np.ndarray:
         """Assigns labels to new data based on the nearest medoid."""
         check_is_fitted(self, ['medoid_indices_', 'medoid_vectors_'])
         X = check_array(X, accept_sparse=False, dtype=None)
         
-        predicted_labels = []
-        for x_new in X:
-            # Iterate directly over the saved medoid vectors
-            distances = [self._compute_point_dist(x_new, mv) for mv in self.medoid_vectors_]
-            # Find the position of the minimum distance (0, 1, 2, ...)
-            nearest_idx_in_array = np.argmin(distances)
-            
-            # Retrieve the original label assigned to that medoid position
-            original_medoid_idx = self.medoid_indices_[nearest_idx_in_array]
-            predicted_labels.append(self.medoids_idx_labels_[original_medoid_idx])
+        # Position of the nearest medoid (0, 1, 2, ...) for each unit
+        nearest = np.argmin(self._compute_dist_to_medoids(X), axis=1)
 
-        return predicted_labels
+        # Original label assigned to each medoid position
+        medoid_labels = [self.medoids_idx_labels_[idx] for idx in self.medoid_indices_]
+
+        return np.asarray([medoid_labels[j] for j in nearest], dtype=int)
 
 #####################################################################################################################
 
@@ -524,10 +592,10 @@ class FoldSampleDistClustering(BaseEstimator, ClusterMixin):
             # 3. Assign them the global meta-label
             final_labels[original_indices] = meta_label
                 
-        self.labels_ = final_labels
+        self.labels_ = final_labels.astype(int)
         return self
 
-    def predict(self, X: Union[np.ndarray, Any]) -> List[int]:
+    def predict(self, X: Union[np.ndarray, Any]) -> np.ndarray:
         """Assigns labels to new data delegating to the meta-model."""
         # check_is_fitted(self, ['meta_model_'])
         
