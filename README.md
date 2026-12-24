@@ -17,6 +17,19 @@ tering alternatives. In addition, the goodness and computing time of the methods
 under evaluation are tested on real datasets of varying sizes and patterns. MDS is
 used to visualize clustering results.
 
+## Installation
+
+```
+pip install db-robust-clust
+```
+
+This also installs `robust-mixed-dist` and `kmedoids`, which provides the base clustering method: `from kmedoids import KMedoids`. Tested with Python 3.10, 3.11 and 3.12, on Windows and Linux.
+
+## Changes in version 0.1.18
+
+- Dependencies: `kmedoids` and `scikit-learn` are now installed with the package, and `scikit-learn-extra` is no longer required, since the package does not import it. This allows the installation on Windows with Python 3.11 without a compiler. To use `KMedoids` from `sklearn_extra` as the base method, install `scikit-learn-extra` separately; its version 0.3.1 fails to import with scikit-learn 1.10.
+- The code does not change.
+
 ## Changes in version 0.1.17
 
 - `labels_` and `predict()` now return plain integer arrays (`int`) in `SampleDistClustering` and `FoldSampleDistClustering`. Backends such as `kmedoids` return `uint64` labels, which made `np.bincount(model.labels_)` fail.

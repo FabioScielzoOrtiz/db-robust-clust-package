@@ -10,3 +10,4 @@ db_robust_clust.egg-info/SOURCES.txt
 db_robust_clust.egg-info/dependency_links.txt
 db_robust_clust.egg-info/requires.txt
 db_robust_clust.egg-info/top_level.txt
+tests/test_block_assignment.py

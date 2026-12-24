@@ -1,8 +1,9 @@
 polars
 numpy<=1.26.4
-robust-mixed-dist>=0.2.0
+robust-mixed-dist>=0.2.1
 pandas
-scikit-learn-extra
+scikit-learn
+kmedoids
 tqdm
 setuptools
 pyarrow
