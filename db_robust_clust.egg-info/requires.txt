@@ -1,6 +1,6 @@
 polars
 numpy<=1.26.4
-robust-mixed-dist>=0.2.1
+robust-mixed-dist>=0.2.2
 pandas
 scikit-learn
 kmedoids

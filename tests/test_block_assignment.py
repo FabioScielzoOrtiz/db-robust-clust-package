@@ -40,6 +40,9 @@ CONFIGS = [
     dict(p1=4, d1='euclidean', d2='jaccard'),
     dict(p1=4, d1='minkowski', d2='jaccard', q=3),
     dict(p1=4, d1='canberra', d2='jaccard'),
+    dict(p1=4, d1='robust_mahalanobis', d2='jaccard_sqrt', d3='hamming_sqrt'),
+    dict(p1=4, d1='robust_mahalanobis', d2='sokal_michener'),
+    dict(p1=4, d1='robust_mahalanobis', d2='sokal_michener_sqrt', d3='hamming_sqrt'),
     dict(p1=[2, 2], d1=['robust_mahalanobis', 'euclidean'], d2='jaccard'),
 ]
 
@@ -49,7 +52,7 @@ def test_same_distances_and_labels(config):
     X = make_data(400, 4, seed=1)
     X_new = make_data(200, 4, seed=2)
     model = SampleDistClustering(
-        base_method(), metric='ggower', frac_sample_size=0.4, p2=P2, p3=P3, d3='hamming', **config
+        base_method(), metric='ggower', frac_sample_size=0.4, p2=P2, p3=P3, **{'d3': 'hamming', **config}
     ).fit(X)
 
     D = point_to_point(model, X_new)

@@ -24,11 +24,19 @@ from robust_mixed_dist.binary import (
     sokal_dist, 
     sokal_dist_matrix,
     jaccard_dist,
-    jaccard_dist_matrix
+    jaccard_dist_matrix,
+    sokal_michener_dist,
+    sokal_michener_dist_matrix,
+    sokal_michener_sqrt_dist,
+    sokal_michener_sqrt_dist_matrix,
+    jaccard_sqrt_dist,
+    jaccard_sqrt_dist_matrix
 )
 from robust_mixed_dist.multiclass import (
     hamming_dist, 
-    hamming_dist_matrix
+    hamming_dist_matrix,
+    hamming_sqrt_dist,
+    hamming_sqrt_dist_matrix
 )
 from robust_mixed_dist.mixed import (
     simple_gower_dist_matrix,
@@ -58,7 +66,11 @@ DIST_MATRIX_FUNCS = {
     'robust_mahalanobis': robust_mahalanobis_dist_matrix,
     'sokal': sokal_dist_matrix,
     'jaccard': jaccard_dist_matrix,
+    'sokal_michener': sokal_michener_dist_matrix,
+    'sokal_michener_sqrt': sokal_michener_sqrt_dist_matrix,
+    'jaccard_sqrt': jaccard_sqrt_dist_matrix,
     'hamming': hamming_dist_matrix,
+    'hamming_sqrt': hamming_sqrt_dist_matrix,
     'simple_gower': simple_gower_dist_matrix,
     'ggower': generalized_gower_dist_matrix, 
     'relms': related_metric_scaling_dist_matrix_faster
@@ -72,7 +84,11 @@ DIST_FUNCS = {
     'robust_mahalanobis': robust_mahalanobis_dist,
     'sokal': sokal_dist,
     'jaccard': jaccard_dist,
+    'sokal_michener': sokal_michener_dist,
+    'sokal_michener_sqrt': sokal_michener_sqrt_dist,
+    'jaccard_sqrt': jaccard_sqrt_dist,
     'hamming': hamming_dist,
+    'hamming_sqrt': hamming_sqrt_dist,
     'simple_gower': simple_gower_dist,
     'ggower': generalized_gower_dist,
     # relms uses the same point-to-point base as ggower in this context
@@ -174,6 +190,8 @@ def block_dist_to_medoids(X: np.ndarray, M: np.ndarray, dist: str, q: int = 1, S
     """
     X, M = np.asarray(X, dtype=float), np.asarray(M, dtype=float)
 
+    if dist in ('jaccard_sqrt', 'sokal_michener_sqrt', 'hamming_sqrt'):
+        return np.sqrt(block_dist_to_medoids(X, M, dist[:-len('_sqrt')]))
     if dist == 'minkowski':
         return cdist(X, M, metric='minkowski', p=q)
     if dist == 'mahalanobis':
@@ -192,6 +210,8 @@ def block_dist_to_medoids(X: np.ndarray, M: np.ndarray, dist: str, q: int = 1, S
         X_1, M_1 = (X != 0).astype(float), (M != 0).astype(float)
         diff = X_1.sum(axis=1)[:, None] + M_1.sum(axis=1)[None, :] - 2 * (X_1 @ M_1.T)
         return 2 * diff / (X.shape[1] + diff)
+    if dist == 'sokal_michener':
+        return cdist(X, M, metric='hamming')
     if dist in ('euclidean', 'canberra', 'hamming'):
         return cdist(X, M, metric=dist)
     return None
@@ -225,9 +245,9 @@ class SampleDistClustering(BaseEstimator, ClusterMixin):
 
     d1: name of the distance to be computed for quantitative variables.
 
-    d2: name of the distance to be computed for binary variables.
+    d2: name of the distance to be computed for binary variables. One of ['sokal', 'jaccard', 'sokal_michener', 'sokal_michener_sqrt', 'jaccard_sqrt'].
 
-    d3: name of the distance to be computed for multi-class variables.
+    d3: name of the distance to be computed for multi-class variables. One of ['hamming', 'hamming_sqrt'].
 
     q: the parameter that defines the Minkowski distance. Must be a positive integer.
 

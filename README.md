@@ -25,6 +25,11 @@ pip install db-robust-clust
 
 This also installs `robust-mixed-dist` and `kmedoids`, which provides the base clustering method: `from kmedoids import KMedoids`. Tested with Python 3.10, 3.11 and 3.12, on Windows and Linux.
 
+## Changes in version 0.1.19
+
+- New options `d2='jaccard_sqrt'`, `d2='sokal_michener'`, `d2='sokal_michener_sqrt'` and `d3='hamming_sqrt'`. The `_sqrt` options use $\sqrt{1-s}$, which is a Euclidean distance, instead of $1-s$. See the README of `robust-mixed-dist` for the definitions. The existing options do not change, so previous results are reproduced.
+- Requires `robust-mixed-dist>=0.2.2`.
+
 ## Changes in version 0.1.18
 
 - Dependencies: `kmedoids` and `scikit-learn` are now installed with the package, and `scikit-learn-extra` is no longer required, since the package does not import it. This allows the installation on Windows with Python 3.11 without a compiler. To use `KMedoids` from `sklearn_extra` as the base method, install `scikit-learn-extra` separately; its version 0.3.1 fails to import with scikit-learn 1.10.
